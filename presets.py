@@ -8,6 +8,7 @@ available in all the projects of the user and kept when updating the add-on.
 """
 
 import json
+import math
 from pathlib import Path
 from typing import NamedTuple
 
@@ -16,7 +17,6 @@ from bpy.props import EnumProperty, IntProperty, StringProperty
 from bpy.types import Operator, Panel
 
 from . import easing, edits, preferences, read_mode, variations
-from .graph import HEIGHT_MAX, HEIGHT_MIN
 from .operators import INTERPOLATIONS, KeyframeOperator
 
 FILE_NAME = "presets.json"
@@ -90,13 +90,15 @@ def _parse(data):
     presets = []
     for item in data["presets"]:
         right, left = item["right"], item["left"]
+        if not all(math.isfinite(value) for value in (*right, *left)):
+            raise ValueError("a value is not a number")
         presets.append(
             Preset(
                 name=str(item["name"]),
                 influence_right=min(max(float(right[0]), 0.0), 100.0),
-                height_right=min(max(float(right[1]), HEIGHT_MIN), HEIGHT_MAX),
+                height_right=float(right[1]),
                 influence_left=min(max(float(left[0]), 0.0), 100.0),
-                height_left=min(max(float(left[1]), HEIGHT_MIN), HEIGHT_MAX),
+                height_left=float(left[1]),
             )
         )
     return presets

@@ -9,6 +9,9 @@ from bpy.types import PropertyGroup
 
 from . import edits, graph
 
+# Heights that can be reached by dragging their value. Typing them has no limits.
+HEIGHT_LIMITS = {"soft_min": -100.0, "soft_max": 100.0}
+
 # Collapsible sections of the panel, and whether they are open at first.
 SECTIONS = {"presets": True, "handles": True, "clipboard": False, "settings": False}
 
@@ -65,7 +68,7 @@ def _percentage_property(name, side, value):
     )
 
 
-def _number_property(name, description, side, value, getter, setter, limits=(0.0, 1.0)):
+def _number_property(name, description, side, value, getter, setter, limits):
     """Return a property for a value with two decimals."""
 
     def set_number(self, number):
@@ -75,11 +78,10 @@ def _number_property(name, description, side, value, getter, setter, limits=(0.0
     return FloatProperty(
         name=name,
         description=description,
-        min=limits[0],
-        max=limits[1],
         step=1,
         precision=2,
         options=set(),
+        **limits,
         # Adding zero turns -0.0 into 0.0.
         get=lambda self: round(getter(self), 2) + 0.0,
         set=set_number,
@@ -96,6 +98,7 @@ def _factor_property(name, side):
         "flat",
         lambda self: getattr(self, f"influence_{side}") / 100.0,
         lambda self, number: setattr(self, f"influence_{side}", number * 100.0),
+        {"min": 0.0, "max": 1.0},
     )
 
 
@@ -109,7 +112,7 @@ def _height_property(name, side):
         "height",
         lambda self: getattr(self, f"graph_height_{side}"),
         lambda self, number: setattr(self, f"graph_height_{side}", number),
-        (graph.HEIGHT_MIN, graph.HEIGHT_MAX),
+        HEIGHT_LIMITS,
     )
 
 
@@ -117,10 +120,10 @@ def _css_property(name, side, axis):
     """Return a property for a coordinate of a handle of the graph."""
     if axis == 0:
         description = f"Time of the {_ORDER[side]} handle, from 0 to 1"
-        limits = (0.0, 1.0)
+        limits = {"min": 0.0, "max": 1.0}
     else:
         description = f"Value of the {_ORDER[side]} handle. Below 0 or above 1 it overshoots"
-        limits = (graph.HEIGHT_MIN, graph.HEIGHT_MAX)
+        limits = HEIGHT_LIMITS
     return _number_property(
         name,
         description,
@@ -157,7 +160,7 @@ class RelativeEaseSettings(PropertyGroup):
     )
 
     # Shape of the Bézier graph. The influences are the same as above, but here they
-    # only edit the handles that are within the selected segments.
+    # keep the height of the handles.
     # The heights are factors because Blender spreads the range of a percentage over the
     # width of its slider, which is too sensitive with heights that can overshoot.
     graph_influence_right: FloatProperty(
@@ -174,12 +177,11 @@ class RelativeEaseSettings(PropertyGroup):
         name="Right Height",
         description="Height of the first handle. 0 is flat, and negative heights anticipate",
         default=0.0,
-        min=graph.HEIGHT_MIN,
-        max=graph.HEIGHT_MAX,
         step=1,
         precision=2,
         options=set(),
         update=_update("right", "height"),
+        **HEIGHT_LIMITS,
     )
     graph_influence_left: FloatProperty(
         name="Left Influence",
@@ -195,12 +197,11 @@ class RelativeEaseSettings(PropertyGroup):
         name="Left Height",
         description="Height of the second handle. 0 is flat, and negative heights overshoot",
         default=0.0,
-        min=graph.HEIGHT_MIN,
-        max=graph.HEIGHT_MAX,
         step=1,
         precision=2,
         options=set(),
         update=_update("left", "height"),
+        **HEIGHT_LIMITS,
     )
 
     # The values that the panel shows.

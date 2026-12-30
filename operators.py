@@ -8,7 +8,6 @@ from bpy.props import EnumProperty, FloatProperty
 from bpy.types import Operator
 
 from . import easing, edits, preview, variations
-from .graph import fits
 
 
 # Interpolations of Blender that have a button.
@@ -81,13 +80,6 @@ def read_selection(operator, context, selection):
         for name, value in handles._asdict().items():
             setattr(settings, f"graph_{name}", value)
     show_graph = context.workspace.relative_ease_show_graph
-    if show_graph and not fits(handles):
-        operator.report(
-            {'WARNING'},
-            "The handles are too tall for the graph and were shortened. "
-            "Copy and paste keeps their exact shape",
-        )
-
     shapes = easing.distinct_shapes(selection, variations.MAX_CURVES, use_heights=show_graph)
     variations.show(context, shapes)
     count = easing.count_segments(selection)

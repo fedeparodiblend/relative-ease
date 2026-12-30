@@ -324,6 +324,35 @@ def draw_line(points, width, color):
     batch.draw(shader)
 
 
+def clip_line(points, bottom, top):
+    """Return the parts of a line that are between two heights, as lists of points."""
+    parts = []
+    for start, end in zip(points, points[1:]):
+        change = end[1] - start[1]
+        if change:
+            limits = sorted(((bottom - start[1]) / change, (top - start[1]) / change))
+            first, last = max(limits[0], 0.0), min(limits[1], 1.0)
+        else:
+            first, last = (0.0, 1.0) if bottom <= start[1] <= top else (0.0, 0.0)
+        if first >= last:
+            continue
+        ends = [
+            point if factor == limit else tuple(a + factor * (b - a) for a, b in zip(start, end))
+            for factor, limit, point in ((first, 0.0, start), (last, 1.0, end))
+        ]
+        if parts and parts[-1][-1] == ends[0]:
+            parts[-1].append(ends[1])
+        else:
+            parts.append(ends)
+    return parts
+
+
+def draw_clipped_line(points, width, color, bottom, top):
+    """Draw the parts of a line that are between two heights, including its width."""
+    for part in clip_line(points, bottom + width / 2.0, top - width / 2.0):
+        draw_line(part, width, color)
+
+
 def register():
     """Nothing to do: the shaders are created when they are needed."""
 

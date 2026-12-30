@@ -250,8 +250,8 @@ class InfluenceTests(AddonTestCase):
         bpy.ops.relative_ease.set_influence()
         self.assertInfluence(lone, 0, 40, 60)
 
-    def test_steep_handles_stay_near_the_curve(self):
-        fcurve = self.animate()  # The values go from 0 to 20.
+    def test_steep_handles_keep_the_slope(self):
+        fcurve = self.animate()
         self.select(fcurve, 1)
         self.make_free(fcurve, 1, (20.5, 2), (21.5, 8))
         key = fcurve.keyframe_points[1]
@@ -260,9 +260,9 @@ class InfluenceTests(AddonTestCase):
             with self.subTest(left=left, right=right):
                 self.apply_keeping_slope(left=left, right=right)
                 key = fcurve.keyframe_points[1]
-                self.assertLessEqual(abs(key.handle_left.y - key.co.y), 40.001)
-                self.assertLessEqual(abs(key.handle_right.y - key.co.y), 40.001)
-                self.assertNotEqual(key.handle_left.y, key.co.y)
+                for handle in (key.handle_left, key.handle_right):
+                    slope = (handle.y - key.co.y) / (handle.x - key.co.x)
+                    self.assertAlmostEqual(slope, 6.0, places=3)
                 self.assertInfluence(fcurve, 1, left, right)
 
     def test_left_influence_reshapes_the_previous_segment(self):
@@ -991,15 +991,71 @@ class GraphTests(AddonTestCase):
                     self.assertAlmostEqual(result[0], position[0], places=4)
                     self.assertAlmostEqual(result[1], position[1], places=4)
 
-    def test_positions_are_limited(self):
-        widget = sys.modules[f"{PACKAGE}.graph"]
+    def test_only_the_influence_is_limited(self):
         self.place_handle("right", -3.0, 9.0)
-        x, y = widget.handle_position(self.settings, "right")
+        x, y = addon.graph.handle_position(self.settings, "right")
         self.assertAlmostEqual(x, 0.0, places=3)
-        self.assertAlmostEqual(y, widget.HEIGHT_MAX, places=2)
-        self.settings.graph_influence_right = 100
-        self.settings.graph_height_right = 1000
-        self.assertLessEqual(widget.handle_position(self.settings, "right")[1], widget.HEIGHT_MAX)
+        self.assertAlmostEqual(y, 9.0, places=4)
+
+    def drag(self, side, position, alt=False):
+        """Drag a handle in the graph from where it is visible to a position."""
+        view = addon.curve_widget.GraphView.__new__(addon.curve_widget.GraphView)
+        view.settings, view.scale, view.unit_y = self.settings, 1.0, 100.0
+        view.right, view.left = view.position("right"), view.position("left")
+        event = types.SimpleNamespace(alt=alt, shift=False)
+        with addon.edits.live_update_disabled():
+            view.move_handle(side, position, view, event)
+        return addon.graph.handle_position(self.settings, side)
+
+    def test_tall_handles_are_grabbed_at_the_edge_of_the_graph(self):
+        for side, position, expected in (
+            ("right", (0.5, 0.4), (0.5, 0.4)),
+            ("right", (0.5, 4.0), (0.25, 2.0)),
+            ("right", (0.8, -4.0), (0.2, -1.0)),
+            ("left", (0.5, 5.0), (0.875, 2.0)),
+            ("left", (0.2, -3.0), (0.6, -1.0)),
+        ):
+            with self.subTest(side=side, position=position):
+                visible = addon.graph.visible_position(side, position)
+                self.assertHandle(visible, expected)
+                self.assertEqual(addon.graph.is_visible(position), visible == position)
+
+    def test_dragging_in_the_graph_stays_inside(self):
+        self.place_handle("right", 0.5, 4.0)
+        self.assertHandle(self.drag("right", (0.3, 7.0)), (0.3, 2.0))
+        self.assertHandle(self.drag("right", (0.3, -7.0)), (0.3, -1.0))
+        self.assertHandle(self.drag("right", (0.3, 1.4)), (0.3, 1.4))
+
+    def test_the_angle_is_kept_at_the_edge_of_the_graph(self):
+        for side, start, far, expected in (
+            ("right", (0.2, 1.0), (1.0, 5.0), (0.4, 2.0)),
+            ("right", (0.5, 4.0), (1.0, 8.0), (0.25, 2.0)),
+            ("left", (0.8, 0.0), (0.0, -4.0), (0.6, -1.0)),
+        ):
+            with self.subTest(side=side, start=start):
+                self.place_handle(side, *start)
+                self.assertHandle(self.drag(side, far, alt=True), expected)
+
+    def test_values_can_leave_the_graph_and_be_read(self):
+        fcurve = self.animate(keys=((1, 0.0), (41, 10.0)))
+        self.select(fcurve, 0, 1)
+        bpy.ops.relative_ease.set_graph()
+        self.settings.shown_height_right = 7.5
+        self.settings.graph_y2 = -4.0
+        self.assertAlmostEqual(fcurve.keyframe_points[0].handle_right.y, 75.0, places=3)
+        self.assertAlmostEqual(fcurve.keyframe_points[1].handle_left.y, -40.0, places=3)
+        self.assertRead((0.33, 7.5), (0.67, -4.0))
+
+    def test_extending_from_the_simple_view_keeps_the_angle(self):
+        fcurve = self.animate(keys=((1, 0.0), (41, 10.0)))
+        self.select(fcurve, 0)
+        self.set_graph((0.1, 0.9), (0.9, 0.1))
+        with addon.edits.live_update_disabled():
+            self.settings.influence_right = 100
+        selection = addon.easing.selected_keyframes(bpy.context)
+        addon.curve_widget.SimpleView.apply(bpy.context, selection, ("right",), keep_angle=True)
+        self.assertHandle(fcurve.keyframe_points[0].handle_right, (41, 90))
+        self.assertAlmostEqual(self.settings.graph_height_right, 9.0, places=3)
 
     def test_reading_reproduces_the_curve(self):
         fcurve = self.animate(keys=((1, 10.0), (41, 50.0)))
@@ -1033,17 +1089,43 @@ class GraphTests(AddonTestCase):
         for value, other in zip(handle, expected):
             self.assertAlmostEqual(value, other, places=2)
 
+    def assertRead(self, right, left):
+        """Check the positions of the handles in the graph after reading the easing."""
+        self.reset_graph()
+        self.assertEqual(bpy.ops.relative_ease.read_handles(), {'FINISHED'})
+        self.assertHandle(addon.graph.handle_position(self.settings, "right"), right)
+        self.assertHandle(addon.graph.handle_position(self.settings, "left"), left)
+
     def test_applying_between_keyframes(self):
         fcurve = self.animate(keys=((1, 0.0), (21, 10.0), (61, -10.0)))
         self.select(fcurve, 0, 1, 2)
-        outer = fcurve.keyframe_points[2].handle_right.copy()
         self.assertEqual(self.set_graph((0.25, 0.5), (0.5, 1.2)), {'FINISHED'})
         points = fcurve.keyframe_points
+        self.assertHandle(points[0].handle_left, (-9, 2))
         self.assertHandle(points[0].handle_right, (6, 5))
         self.assertHandle(points[1].handle_left, (11, 12))
         self.assertHandle(points[1].handle_right, (31, 0))
         self.assertHandle(points[2].handle_left, (41, -14))
-        self.assertHandle(points[2].handle_right, outer)
+        self.assertHandle(points[2].handle_right, (71, -20))
+
+    def test_both_sides_of_every_keyframe_are_edited(self):
+        keys = ((1, 0.0), (21, 10.0), (61, 30.0), (81, 40.0))
+        fcurve = self.animate(keys=keys)
+        self.select(fcurve, 1, 2)
+        before = self.snapshot(fcurve)
+        self.set_graph((0.25, 0.5), (0.5, 0.9))
+        points = fcurve.keyframe_points
+        self.assertHandle(points[1].handle_left, (11, 9))
+        self.assertHandle(points[1].handle_right, (31, 20))
+        self.assertHandle(points[2].handle_left, (41, 28))
+        self.assertHandle(points[2].handle_right, (66, 35))
+        after = self.snapshot(fcurve)
+        self.assertEqual((after[0], after[3]), (before[0], before[3]))
+
+        # The values do the same as the whole curve.
+        self.settings.graph_influence_right = 50
+        self.assertHandle(fcurve.keyframe_points[1].handle_right, (41, 20))
+        self.assertHandle(fcurve.keyframe_points[2].handle_right, (71, 35))
 
     def test_applying_to_a_single_keyframe(self):
         fcurve = self.animate(keys=((1, 0.0), (21, 10.0), (61, 30.0)))
@@ -1052,6 +1134,58 @@ class GraphTests(AddonTestCase):
         points = fcurve.keyframe_points
         self.assertHandle(points[1].handle_left, (11, 9))
         self.assertHandle(points[1].handle_right, (31, 20))
+
+    def test_end_keyframes_continue_the_motion(self):
+        fcurve = self.animate(keys=((1, 0.0), (21, 10.0), (61, 30.0)))
+        for index, left, right in ((0, (-9, -9), (6, 5)), (2, (41, 12), (71, 40))):
+            with self.subTest(index=index):
+                self.select(fcurve, index)
+                self.set_graph((0.25, 0.5), (0.5, 0.1))
+                key = fcurve.keyframe_points[index]
+                self.assertHandle(key.handle_left, left)
+                self.assertHandle(key.handle_right, right)
+                self.assertRead((0.25, 0.5), (0.5, 0.1))
+
+    def test_end_keyframes_are_imagined_like_in_blender(self):
+        # The vector handles of Blender point to the neighbors, at a third of the distance.
+        fcurve = self.animate(keys=((1, 0.0), (21, 10.0), (61, 30.0)))
+        for key in fcurve.keyframe_points:
+            key.handle_left_type = key.handle_right_type = 'VECTOR'
+        fcurve.update()
+        for index in range(3):
+            with self.subTest(index=index):
+                self.select(fcurve, index)
+                self.assertRead((1 / 3, 1 / 3), (2 / 3, 2 / 3))
+
+    def test_the_only_keyframe_is_flat(self):
+        # Its neighbors are imagined at 30 frames, with the same value.
+        fcurve = self.animate(keys=((1, 5.0),))
+        self.select(fcurve, 0)
+        self.set_graph((0.5, 0.8), (0.8, 0.4))
+        key = fcurve.keyframe_points[0]
+        self.assertHandle(key.handle_left, (-5, 5))
+        self.assertHandle(key.handle_right, (16, 5))
+        self.assertRead((0.5, 0.0), (0.8, 1.0))
+
+        bpy.ops.relative_ease.copy()
+        target = self.animate(keys=((1, 0.0), (21, 10.0), (61, 30.0)), axis=1)
+        self.select(fcurve)
+        self.select(target, 1)
+        bpy.ops.relative_ease.paste()
+        self.assertHandle(target.keyframe_points[1].handle_left, (17, 10))
+        self.assertHandle(target.keyframe_points[1].handle_right, (41, 10))
+
+    def test_values_edit_end_and_lone_keyframes(self):
+        for keys, index, height in ((((1, 0.0), (21, 10.0)), 1, 5.0), (((1, 5.0),), 0, 0.0)):
+            with self.subTest(keys=keys):
+                fcurve = self.animate(keys=keys)
+                self.select(fcurve, index)
+                self.settings.graph_influence_right = 60
+                self.settings.graph_height_right = 0.5
+                key = fcurve.keyframe_points[index]
+                gap = 20 if len(keys) > 1 else 30
+                self.assertHandle(key.handle_right, (key.co.x + 0.6 * gap, key.co.y + height))
+                self.obj.animation_data_clear()
 
     def test_applied_curve_is_read_back(self):
         fcurve = self.animate()
@@ -1211,11 +1345,61 @@ class GraphTests(AddonTestCase):
                 after = self.snapshot(fcurve)
                 if side == "right":
                     self.assertHandle(points[0].handle_right, (6, 5))
-                    self.assertEqual(after[1:], before[1:])
+                    self.assertHandle(points[1].handle_right, (31, 20))
+                    unchanged = slice(4, 6)
                 else:
+                    self.assertHandle(points[0].handle_left, (-9, 2))
                     self.assertHandle(points[1].handle_left, (11, 12))
-                    self.assertHandle(points[1].handle_right, before[1][6:8])
-                    self.assertEqual((after[0], after[2]), (before[0], before[2]))
+                    unchanged = slice(6, 8)
+                for index in (0, 1):
+                    self.assertEqual(after[index][unchanged], before[index][unchanged])
+                self.assertEqual(after[2], before[2])
+
+    def assertTypes(self, fcurve, index, handle_type):
+        key = fcurve.keyframe_points[index]
+        self.assertEqual((key.handle_left_type, key.handle_right_type), (handle_type,) * 2)
+
+    def test_handles_that_look_aligned_are_aligned(self):
+        for scale in (1.0, 1e-4, 1e6):
+            # The second segment has the same slope as the first one, unlike the third one.
+            keys = ((1, 0.0), (21, 10.0), (61, 30.0), (71, 0.0))
+            for index, right, left, handle_type in (
+                (1, (0.8, 0.0), (0.3, 1.0), 'ALIGNED'),
+                (1, (0.4, 0.4), (0.8, 0.8), 'ALIGNED'),
+                (1, (0.4, 0.4), (0.8, 0.7), 'FREE'),
+                (1, (0.4, 0.0), (0.8, 0.8), 'FREE'),
+                (2, (0.4, 0.4), (0.8, 0.8), 'FREE'),
+                (2, (0.4, 0.0), (0.8, 1.0), 'ALIGNED'),
+                (3, (0.4, 0.2), (0.6, 0.8), 'ALIGNED'),
+            ):
+                with self.subTest(scale=scale, index=index, right=right, left=left):
+                    fcurve = self.animate(keys=[(frame, value * scale) for frame, value in keys])
+                    self.select(fcurve, index)
+                    self.set_graph(right, left)
+                    self.assertTypes(fcurve, index, handle_type)
+                    # Blender does not move them.
+                    fcurve.update()
+                    self.assertRead(right, left)
+                    self.obj.animation_data_clear()
+
+    def test_dragging_one_side_keeps_flat_handles_aligned(self):
+        fcurve = self.animate(keys=((1, 0.0), (21, 10.0), (61, 30.0)))
+        self.select(fcurve, 1)
+        bpy.ops.relative_ease.set_handles(shape='FLAT')
+        graph = addon.curve_widget.GraphView
+        selection = addon.easing.selected_keyframes(bpy.context)
+        # The type only depends on where the handle is now.
+        for position, handle_type in (
+            ((0.5, 0.0), 'ALIGNED'),
+            ((0.5, 0.3), 'FREE'),
+            ((0.9, 0.0), 'ALIGNED'),
+        ):
+            with self.subTest(position=position):
+                left = fcurve.keyframe_points[1].handle_left.copy()
+                self.place_handle("right", *position)
+                graph.apply(bpy.context, selection, ("right",))
+                self.assertTypes(fcurve, 1, handle_type)
+                self.assertHandle(fcurve.keyframe_points[1].handle_left, left)
 
     def test_cancelling_restores_the_keyframes(self):
         fcurve = self.animate()
@@ -1284,15 +1468,12 @@ class GraphTests(AddonTestCase):
 
     def test_projection_keeps_the_angle(self):
         graph = sys.modules[f"{PACKAGE}.graph"]
-        for side, origin, start in (
-            ("right", (0.0, 0.0), (0.3, 0.6)),
-            ("left", (1.0, 1.0), (0.6, 1.1)),
-        ):
+        for side, start in (("right", (0.3, 0.6)), ("left", (0.6, 1.1))):
             self.place_handle(side, *start)
             slope = self.slope(side)
             for position in ((0.5, 0.2), (0.1, 0.9), (-2.0, 3.0), (3.0, 3.0)):
                 with self.subTest(side=side, position=position):
-                    projected = graph.project_on_handle(position, origin, start)
+                    projected = graph.project_on_handle(position, side, start)
                     self.place_handle(side, *projected)
                     self.assertAlmostEqual(self.slope(side), slope, places=3)
 
@@ -1527,26 +1708,43 @@ class YAxisTests(AddonTestCase):
         self.assertAlmostEqual(key.handle_right.y, 7.0, places=3)
         self.assertAlmostEqual(key.handle_left.y, 5.0, places=5)
 
-    def test_outer_handles_keep_the_slope(self):
-        self.animate_channel("meters")
-        self.set_shape(self.shapes["overshoot"])
-        bpy.ops.relative_ease.set_graph()
-        points = self.fcurves(self.obj)[0].keyframe_points
-        # Without this it would be a rest point on that side.
-        points[0].handle_left = (-9, -2.0)
-        self.select(self.fcurves(self.obj)[0], 0)
-        bpy.ops.relative_ease.copy()
-
+    def test_outer_handles_are_copied(self):
+        # The motion is imagined to continue before the first keyframe, from (-19, -5).
         fcurve = self.animate_channel("meters")
-        self.select(fcurve, 1)
-        key = fcurve.keyframe_points[1]
+        key = fcurve.keyframe_points[0]
         key.handle_left_type = key.handle_right_type = 'FREE'
-        key.handle_left = (11, 3.0)
+        key.handle_left, key.handle_right = (-4, -4.0), (11, 1.0)
+        self.select(fcurve, 0)
+        bpy.ops.relative_ease.copy()
+        for index, left, right in (
+            (0, (-4, -4.0), (11, 1.0)),
+            (1, (16, 1.0), (41, 7.0)),
+            (2, (51, 7.0), (81, 17.0)),
+        ):
+            with self.subTest(index=index):
+                fcurve = self.animate_channel("meters")
+                self.select(fcurve, index)
+                bpy.ops.relative_ease.paste()
+                key = fcurve.keyframe_points[index]
+                for handle, expected in ((key.handle_left, left), (key.handle_right, right)):
+                    self.assertAlmostEqual(handle.x, expected[0], places=3)
+                    self.assertAlmostEqual(handle.y, expected[1], places=3)
+
+    def test_smooth_outer_handles_follow_the_inner_ones(self):
+        # The outer segment is imagined, so it does not limit the slope of the real one.
+        self.animate_channel("meters")
+        self.set_shape(((0.4, 0.4), (0.6, 0.6)))
+        bpy.ops.relative_ease.set_graph()
+        source = self.fcurves(self.obj)[0]
+        self.assertEqual(source.keyframe_points[0].handle_left_type, 'ALIGNED')
+        self.select(source, 0)
+        bpy.ops.relative_ease.copy()
+        fcurve = self.animate_channel("meters", (0.0, 1.0, 101.0))
+        self.select(fcurve, 1)
         bpy.ops.relative_ease.paste()
         key = fcurve.keyframe_points[1]
-        slope = (key.handle_left.y - key.co.y) / (key.handle_left.x - key.co.x)
-        self.assertAlmostEqual(slope, 0.2, places=4)
-        self.assertAlmostEqual(key.handle_right.y, 5.0 + 0.6 * 10.0, places=3)
+        self.assertAlmostEqual(key.handle_right.y, 41.0, places=2)
+        self.assertAlmostEqual(key.handle_left.y, 1.0 - 40.0 / 16.0 * 8.0, places=2)
 
     def test_smooth_keyframes_stay_smooth(self):
         def slopes(key):
@@ -1583,7 +1781,7 @@ class YAxisTests(AddonTestCase):
         for slope in slopes(fcurve.keyframe_points[1]):
             self.assertAlmostEqual(slope, 0.0, places=5)
 
-    def test_tall_handles_are_copied_but_do_not_fit_the_graph(self):
+    def test_tall_handles_are_read_and_copied(self):
         shape = ((0.25, -3.0), (0.6, 4.0))
         source = self.animate_channel("meters")
         for key in source.keyframe_points:
@@ -1592,25 +1790,14 @@ class YAxisTests(AddonTestCase):
         source.keyframe_points[1].handle_left = (13, 20.0)
         self.select(source, 0, 1)
         handles = addon.easing.read_handles(addon.easing.selected_keyframes(bpy.context))
-        self.assertFalse(addon.graph.fits(handles))
+        self.assertAlmostEqual(handles.height_right, -3.0, places=4)
+        self.assertAlmostEqual(handles.height_left, -3.0, places=4)
         bpy.ops.relative_ease.copy()
 
         fcurve = self.animate_channel("rotation in radians")
         self.select(fcurve, 0, 1)
         bpy.ops.relative_ease.paste()
         self.assertShape(fcurve, shape)
-
-    def test_every_graph_shape_fits(self):
-        for name, shape in self.shapes.items():
-            with self.subTest(shape=name):
-                fcurve = self.animate_channel("rotation in radians")
-                self.set_shape(shape)
-                bpy.ops.relative_ease.set_graph()
-                self.select(fcurve, 0, 1)
-                handles = addon.easing.read_handles(
-                    addon.easing.selected_keyframes(bpy.context)
-                )
-                self.assertTrue(addon.graph.fits(handles))
 
 
 class DopeSheetYAxisTests(YAxisTests):
@@ -2512,7 +2699,12 @@ class PresetTests(AddonTestCase):
         self.assertEqual(self.names(), ["Mine", "B1", "92-64"])
 
     def test_a_damaged_file_is_kept(self):
-        for content in ("{", "[]", '{"presets": [{"name": "A"}]}'):
+        for content in (
+            "{",
+            "[]",
+            '{"presets": [{"name": "A"}]}',
+            '{"presets": [{"name": "A", "right": [50, NaN], "left": [50, 0]}]}',
+        ):
             with self.subTest(content=content):
                 self.path.write_text(content, encoding="utf-8")
                 self.presets.load()
@@ -2562,6 +2754,18 @@ class DrawingTests(AddonTestCase):
         strips = addon.drawing.line_strips([(0, 0), (1, 5), (2, 0), (3, 0.1)])
         self.assertEqual([len(strip) for strip in strips], [2, 2, 2])
         self.assertEqual(strips[0][-1][0], strips[1][0][0])
+
+    def test_lines_are_cut_at_the_edges(self):
+        clip = addon.drawing.clip_line
+        points = [(0, 0), (1, 4), (2, 0), (3, 1), (4, -3)]
+        self.assertEqual(clip(points, -5, 5), [points])
+        self.assertEqual(
+            clip(points, 0, 2),
+            [[(0, 0), (0.5, 2.0)], [(1.5, 2.0), (2, 0), (3, 1), (3.25, 0.0)]],
+        )
+        self.assertEqual(clip(points, 5, 6), [])
+        self.assertEqual(clip([(0, 1), (3, 1)], 0, 2), [[(0, 1), (3, 1)]])
+        self.assertEqual(clip([(0, 3), (3, 3)], 0, 2), [])
 
     def test_line_without_length(self):
         self.assertEqual(addon.drawing.line_strips([(1.0, 1.0), (1.0, 1.0)]), [])

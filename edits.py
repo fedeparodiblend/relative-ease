@@ -3,6 +3,7 @@
 
 """Edits of the keyframes shared by the values, the drawing and the buttons."""
 
+import itertools
 from contextlib import contextmanager
 from typing import NamedTuple
 
@@ -53,11 +54,11 @@ def apply_influences(context, selection, sides=("left", "right"), keep_slope=Fal
 
 
 def apply_graph(context, selection, sides=("right", "left")):
-    """Give the selected segments the shape of the Bézier graph, or of one handle."""
+    """Give the handles of the selected keyframes the shape of the graph, or only one side."""
     settings = context.scene.relative_ease
     handles = {side: handle_position(settings, side) for side in sides}
     for fcurve, indices in selection:
-        easing.write_segments(fcurve.keyframe_points, indices, **handles)
+        easing.write_handles(fcurve.keyframe_points, indices, **handles)
         fcurve.update()
     variations.clear()
     preview.show(context, selection)
@@ -78,9 +79,7 @@ def apply_value(context, selection, sides, value, keep_slope=False):
     settings = context.scene.relative_ease
     for fcurve, indices in selection:
         points = fcurve.keyframe_points
-        for index, side in easing.segment_sides(indices):
-            if side not in sides:
-                continue
+        for index, side in itertools.product(indices, sides):
             influence = getattr(settings, f"influence_{side}")
             if value == "height":
                 length, _height = easing.handle_offset(points, index, side)

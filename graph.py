@@ -11,8 +11,12 @@ import math
 
 from .easing import MIN_INFLUENCE
 
-# Limits for the height of the handles, where 1 is the height of the segment.
+# Heights that the graph shows, where 1 is the height of the segment. Handles can go
+# further, but not by dragging them in the graph.
 HEIGHT_MIN, HEIGHT_MAX = -1.0, 2.0
+
+# Keyframes that the handles belong to.
+KEYFRAMES = {"right": (0.0, 0.0), "left": (1.0, 1.0)}
 
 # Length used for an influence of zero, which is too short to be seen but keeps the
 # slope of the handles of the keyframes.
@@ -24,10 +28,7 @@ OPPOSITE = {"right": "left", "left": "right"}
 
 
 def _offset(influence, height):
-    return (
-        min(max(influence / 100.0, MIN_LENGTH), 1.0),
-        min(max(height, HEIGHT_MIN), HEIGHT_MAX),
-    )
+    return (min(max(influence / 100.0, MIN_LENGTH), 1.0), height)
 
 
 def _position(side, offset):
@@ -43,7 +44,6 @@ def handle_offset(settings, side):
 def set_handle_offset(settings, side, x, y):
     """Change the influence and height of a handle to place it at a distance."""
     x = min(max(x, MIN_LENGTH), 1.0)
-    y = min(max(y, HEIGHT_MIN), HEIGHT_MAX)
     setattr(settings, f"graph_height_{side}", y)
     # Allow for the precision of the lengths that are read from keyframes.
     setattr(settings, f"graph_influence_{side}", x * 100.0 if x > 1.5 * MIN_LENGTH else 0.0)
@@ -90,13 +90,25 @@ def set_css_value(settings, side, axis, value):
     set_handle_position(settings, side, *position)
 
 
-def fits(handles):
-    """Return whether some `SegmentHandles` are within the limits of the graph."""
-    return all(
-        # Allow for the precision of the values of the keyframes.
-        HEIGHT_MIN - 0.005 <= height <= HEIGHT_MAX + 0.005
-        for height in (handles.height_right, handles.height_left)
-    )
+def limit_height(height):
+    """Return the closest height that the graph shows."""
+    return min(max(height, HEIGHT_MIN), HEIGHT_MAX)
+
+
+def is_visible(position):
+    """Return whether a position is at a height that the graph shows."""
+    # Allow for the precision of the values of the keyframes.
+    return abs(position[1] - limit_height(position[1])) < 0.005
+
+
+def visible_position(side, position):
+    """Return the position of a handle, or the last one of its line that the graph shows."""
+    height = limit_height(position[1])
+    if height == position[1]:
+        return position
+    x, y = KEYFRAMES[side]
+    factor = (height - y) / (position[1] - y)
+    return (x + factor * (position[0] - x), height)
 
 
 def snap_to_keyframes(position, reach):
@@ -113,8 +125,9 @@ def is_on_keyframe(position):
     return any(math.isclose(position[1], height, abs_tol=1e-4) for height in (0.0, 1.0))
 
 
-def project_on_handle(position, origin, handle):
-    """Return the closest point to a position along the direction of a handle."""
+def project_on_handle(position, side, handle):
+    """Return the closest visible point to a position along the direction of a handle."""
+    origin = KEYFRAMES[side]
     direction = (handle[0] - origin[0], handle[1] - origin[1])
     offset = (position[0] - origin[0], position[1] - origin[1])
     length = direction[0] ** 2 + direction[1] ** 2
@@ -122,6 +135,9 @@ def project_on_handle(position, origin, handle):
     # Stay within the limits of the handle, so that the angle does not change.
     width = abs(direction[0])
     factor = min(max(factor, MIN_LENGTH / width), 1.0 / width)
+    if direction[1]:
+        limit = HEIGHT_MAX if direction[1] > 0.0 else HEIGHT_MIN
+        factor = min(factor, (limit - origin[1]) / direction[1])
     return (origin[0] + factor * direction[0], origin[1] + factor * direction[1])
 
 

@@ -53,6 +53,12 @@ def copy_keyframe(points, index):
     if len(keyframe.sides) < 2:
         # Only one handle is used, so it does not have to be aligned with the other.
         keyframe = keyframe._replace(ease=keyframe.ease._replace(is_smooth=False))
+    elif keyframe.ease.is_smooth and len(points) > 1:
+        # The outer handle of the first and last keyframes follows the one that is used.
+        if index == 0:
+            keyframe = keyframe._replace(ease=keyframe.ease._replace(height_left=None))
+        elif index == len(points) - 1:
+            keyframe = keyframe._replace(ease=keyframe.ease._replace(height_right=None))
     return keyframe
 
 

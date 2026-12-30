@@ -11,7 +11,7 @@ import math
 from typing import NamedTuple
 
 from . import drawing, preferences, presets, theme
-from .graph import curve_points, segment_positions
+from .graph import curve_points, is_visible, limit_height, segment_positions
 from .operators import INTERPOLATIONS
 
 
@@ -441,7 +441,9 @@ def draw(context, region, view, colors):
             is_blue = cell.is_interpolation or _hovered == (area, cell.identifier)
             color = colors["preset" if is_blue else "custom_preset"]
             rectangle = (start, bottom, end, top)
-            _draw_thumbnail(cell.thumbnail, rectangle, grid.size, view.scale, color, colors)
+            _draw_thumbnail(
+                cell.thumbnail, rectangle, grid.size, view.scale, view.pixel, color, colors
+            )
 
 
 def _first_exposed_column(grid, index):
@@ -463,11 +465,13 @@ def _rounded_corners(grid, index):
     return corners
 
 
-def _draw_thumbnail(thumbnail, rectangle, size, scale, color, colors):
+def _draw_thumbnail(thumbnail, rectangle, size, scale, pixel, color, colors):
     left, bottom, right, top = rectangle
+    # What is too tall for the graph is cut at the edges of the button.
+    limits = (bottom + pixel, top - pixel)
     left, right = left + size.padding_x * scale, right - size.padding_x * scale
     bottom, top = bottom + size.padding_y * scale, top - size.padding_y * scale
-    heights = [y for _x, y in (*thumbnail.points, *thumbnail.handles)]
+    heights = [limit_height(y) for _x, y in (*thumbnail.points, *thumbnail.handles)]
     lowest, highest = min(heights), max(heights)
 
     def to_region(point):
@@ -480,11 +484,12 @@ def _draw_thumbnail(thumbnail, rectangle, size, scale, color, colors):
     handles = [to_region(point) for point in thumbnail.handles]
     for ends in zip(keyframes, handles):
         line_color = (*colors["handle"], HANDLE_OPACITY)
-        drawing.draw_line(ends, HANDLE_WIDTH * scale, line_color)
+        drawing.draw_clipped_line(ends, HANDLE_WIDTH * scale, line_color, *limits)
     points = [to_region(point) for point in thumbnail.points]
-    drawing.draw_line(points, size.curve_width * scale, color)
+    drawing.draw_clipped_line(points, size.curve_width * scale, color, *limits)
     if not handles:
         return
+    handles = [to_region(point) for point in thumbnail.handles if is_visible(point)]
     for centers, fill in ((keyframes, color), (handles, (*colors["handle"], 1.0))):
         for center in centers:
             drawing.draw_circle(center, size.point_radius * scale, fill, fill, 0.0)

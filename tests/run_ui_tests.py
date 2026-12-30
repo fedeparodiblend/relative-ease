@@ -120,6 +120,27 @@ class PanelTest:
             for index in range(count)
         ]
 
+    def show_tall_curve(self):
+        """Show a curve whose handles do not fit in the graph, and save it as a preset."""
+        settings = self.window.scene.relative_ease
+        settings.graph_influence_right, settings.graph_height_right = 80.0, 8.0
+        settings.graph_influence_left, settings.graph_height_left = 60.0, 5.5
+        addon.presets._presets.append(addon.presets.Preset("tall", 80.0, 8.0, 60.0, 5.5))
+
+    def hover_handle(self, side):
+        with self.override():
+            addon.curve_widget._set_state(bpy.context, side)
+
+    def check_tall_curve(self, name):
+        """Check that nothing is drawn outside of the graph, up to the next buttons."""
+        self.check(name)
+        with self.override():
+            view = addon.curve_widget._get_view(bpy.context, bpy.context.region)
+        columns = slice(view.x_min, view.x_max)
+        above = slice(view.y_max, view.y_max + round(4 * view.scale))
+        difference = np.abs(self.pixels - self.original)[above, columns]
+        assert difference.max() < 0.01, "The curve is drawn outside of the graph"
+
     def set_thumbnails(self, size, show_names):
         self.preferences.preferences.thumbnail_size = size
         self.preferences.preferences.show_names = show_names
@@ -203,16 +224,22 @@ class PanelTest:
         if context.workspace.relative_ease_show_graph:
             targets["first keyframe"] = view.to_region((0.0, 0.0))
             targets["last keyframe"] = view.to_region((1.0, 1.0))
-            targets["center of the curve"] = view.to_region((0.5, 0.5))
+            points = addon.graph.curve_points(view.right, view.left)
+            targets["center of the curve"] = view.to_region(points[len(points) // 2])
         else:
             targets["keyframe"] = view.to_region(view.keyframe)
         targets = {name: (position, blue) for name, position in targets.items()}
         padding_x = self.grid.size.padding_x * view.scale
         padding_y = self.grid.size.padding_y * view.scale
         assert len(limits) == len(self.grid.rows)
-        for index, (row, (bottom, _top)) in enumerate(zip(self.grid.rows, limits)):
+        for index, (row, (bottom, top)) in enumerate(zip(self.grid.rows, limits)):
             for column, cell in enumerate(row):
-                start = (edges[column] + padding_x, bottom + padding_y)
+                # The curves start above the bottom if they or their handles go below it.
+                thumbnail = cell.thumbnail
+                heights = [y for _x, y in (*thumbnail.points, *thumbnail.handles)]
+                lowest, highest = max(min(heights), -1.0), min(max(heights), 2.0)
+                rise = -lowest / (highest - lowest) * (top - bottom - 2.0 * padding_y)
+                start = (edges[column] + padding_x, bottom + padding_y + rise)
                 is_hovered = addon.thumbnails._hovered == (self.area.as_pointer(), cell.identifier)
                 is_blue = cell.is_interpolation or is_hovered
                 color = blue if is_blue else colors["custom_preset"][:3]
@@ -390,6 +417,13 @@ class PanelTest:
                     yield lambda: self.check(f"{name}_{round(scale * 100)}_{width.lower()}")
         yield lambda: self.set_line_width('AUTO')
         yield lambda: self.set_scale(1.0)
+        yield self.show_tall_curve
+        yield from redraw
+        yield lambda: self.check_tall_curve("tall")
+        yield lambda: self.hover_handle("right")
+        yield from redraw
+        yield lambda: self.check_tall_curve("tall_hovered")
+        yield lambda: self.hover_handle(None)
         yield lambda: self.add_presets(MANY_PRESETS)
         yield from (*redraw, self.scroll, *redraw)
         yield lambda: self.check("scrolled", is_scrolled=True)

@@ -8,6 +8,10 @@ the neighboring keyframe on that side: 0% leaves the handle on its keyframe and
 100% makes it reach the neighbor. Its height is relative too, to the difference
 between the values of both keyframes. The same numbers then give an equivalent
 ease on segments of any duration, and on channels of any unit and range.
+
+The first and last keyframes have no neighbor on one side. The motion is imagined to
+continue there, with another keyframe at the opposite distance and value of the one on the
+other side. An F-curve's only keyframe is imagined between two others with its same value.
 """
 
 import itertools
@@ -21,13 +25,13 @@ LONE_KEYFRAME_GAP = 30.0
 # short enough to be shown and to behave as 0%.
 MIN_INFLUENCE = 0.01
 
-# Height that a handle can reach when it is extended, relative to the range of
-# the surrounding values.
-MAX_HEIGHT = 2.0
-
 # Handles that are lower than this, relative to their segment, are considered
 # horizontal.
 FLAT_HEIGHT = 1e-5
+
+# Handles that are this close to the line of the opposite one, relative to their segment,
+# look aligned.
+ALIGNED_HEIGHT = 1e-3
 
 # F-curves store values in single precision. Differences smaller than this,
 # relative to the values, are rounding errors.
@@ -61,8 +65,8 @@ class KeyframeEase(NamedTuple):
     """Easing of one keyframe, independent of its position and scale.
 
     The influences are percentages. The heights are relative to the segment on
-    their side, or None if it gives nothing to compare with. The motion goes
-    through a smooth keyframe without a sudden change of speed.
+    their side, or None if its value does not change and gives nothing to compare
+    with. The motion goes through a smooth keyframe without a sudden change of speed.
     """
 
     left: float
@@ -271,8 +275,7 @@ def segment_starts(indices):
 def neighbor_gaps(points, index):
     """Return the distance in frames to the previous and next keyframes.
 
-    The first and last keyframes have a neighbor on one side only, so its
-    distance is used for both sides.
+    The ones that do not exist are imagined, as explained at the top of this file.
     """
     frame = points[index].co.x
     left = frame - points[index - 1].co.x if index > 0 else 0.0
@@ -283,12 +286,16 @@ def neighbor_gaps(points, index):
 def segment_height(points, index, side):
     """Return the change of value from a keyframe to its neighbor on one side.
 
-    It is None if there is no neighbor, and exactly zero if both have the same value.
+    It is exactly zero if both have the same value. The neighbors that do not exist are
+    imagined, as explained at the top of this file.
     """
-    neighbor = index + 1 if side == "right" else index - 1
-    if not 0 <= neighbor < len(points):
-        return None
-    return _value_change(points[index].co.y, points[neighbor].co.y)
+    step = 1 if side == "right" else -1
+    value = points[index].co.y
+    if 0 <= index + step < len(points):
+        return _value_change(value, points[index + step].co.y)
+    if 0 <= index - step < len(points):
+        return -_value_change(value, points[index - step].co.y)
+    return 0.0
 
 
 def _value_change(start, end):
@@ -303,7 +310,7 @@ def read_ease(points, index):
     gap_left, gap_right = neighbor_gaps(points, index)
     heights = [_relative_height(points, index, side) for side in ("left", "right")]
     if key.handle_left.y == key.co.y == key.handle_right.y:
-        # A rest point, even where there is no neighbor.
+        # A rest point, even where the value does not change.
         heights = [0.0, 0.0]
     return KeyframeEase(
         left=max(0.0, (key.co.x - key.handle_left.x) / gap_left * 100.0),
@@ -315,10 +322,8 @@ def read_ease(points, index):
 
 
 def _relative_height(points, index, side):
-    """Return the height of a handle relative to its segment, or None without one."""
+    """Return the height of a handle relative to its segment, or None if it is unknown."""
     height = segment_height(points, index, side)
-    if height is None:
-        return None
     key = points[index]
     offset = _value_change(key.co.y, getattr(key, f"handle_{side}").y)
     if abs(offset) <= FLAT_HEIGHT * abs(height):
@@ -381,8 +386,7 @@ def _write_influence(points, index, left=None, right=None, flat=False):
 def write_ease(points, index, ease, sides=("left", "right")):
     """Apply a `KeyframeEase` to the handles of a keyframe, without its interpolation.
 
-    The handles keep their slope on the sides where the height is not known, or
-    where there is no segment to scale it to.
+    The handles keep their slope on the sides where the height is not known.
     """
     if not sides:
         return
@@ -400,9 +404,7 @@ def write_ease(points, index, ease, sides=("left", "right")):
         if height == 0.0:
             slopes[side] = 0.0
         elif height is not None:
-            size = segment_height(points, index, side)
-            if size is not None:
-                slopes[side] = height * size / length
+            slopes[side] = height * segment_height(points, index, side) / length
     if not slopes:
         return
 
@@ -432,25 +434,8 @@ def common_slope(slopes):
     return min(slopes, key=abs)
 
 
-def segment_sides(indices):
-    """Yield the keyframes and handle sides that belong to a selection.
-
-    This is the counterpart of `read_handles`: consecutive keyframes only have the
-    handles between them, and a keyframe selected on its own has both.
-    """
-    selected = set(indices)
-    for index in indices:
-        has_previous = index - 1 in selected
-        has_next = index + 1 in selected
-        is_alone = not has_previous and not has_next
-        if has_next or is_alone:
-            yield index, "right"
-        if has_previous or is_alone:
-            yield index, "left"
-
-
-def write_segments(points, indices, right=None, left=None):
-    """Give the segments covered by a selection the shape of a curve.
+def write_handles(points, indices, right=None, left=None):
+    """Give both handles of some keyframes the shape of a curve.
 
     The handles are positions in a segment that goes from (0, 0) to (1, 1). The
     ones left as None are not edited.
@@ -459,9 +444,10 @@ def write_segments(points, indices, right=None, left=None):
         "right": right,
         "left": None if left is None else (1.0 - left[0], 1.0 - left[1]),
     }
-    for index, side in segment_sides(indices):
-        if offsets[side] is not None:
-            write_handle(points, index, side, offsets[side])
+    for index in indices:
+        for side, offset in offsets.items():
+            if offset is not None:
+                write_handle(points, index, side, offset)
 
 
 def handle_offset(points, index, side):
@@ -487,15 +473,13 @@ def move_handle(points, index, side, influence):
     # Other types would make Blender move the handles.
     key.handle_left_type = key.handle_right_type = 'FREE'
     _set_handle(key, side, gap * max(influence, MIN_INFLUENCE) / 100.0, height)
-    if key.handle_left.y == key.co.y == key.handle_right.y:
-        key.handle_left_type = key.handle_right_type = 'ALIGNED'
+    _align_handles(points, index, side)
 
 
 def write_handle(points, index, side, offset):
     """Place a handle, with an offset relative to the size of its segment."""
-    neighbor = index + 1 if side == "right" else index - 1
-    if not 0 <= neighbor < len(points):
-        return
+    gap_left, gap_right = neighbor_gaps(points, index)
+    gap = -gap_left if side == "left" else gap_right
     use_bezier(points, index, left=side == "left", right=side == "right")
     key = points[index]
     # Other types would make Blender move the handles.
@@ -503,9 +487,10 @@ def write_handle(points, index, side, offset):
     _set_handle(
         key,
         side,
-        offset[0] * (points[neighbor].co.x - key.co.x),
-        offset[1] * (points[neighbor].co.y - key.co.y),
+        offset[0] * gap,
+        offset[1] * segment_height(points, index, side),
     )
+    _align_handles(points, index, side)
 
 
 def flatten_handles(points, index):
@@ -580,12 +565,8 @@ def _make_handles_editable(key, edit_left, edit_right):
 def _resize_handle(points, index, side, offset_x, flat):
     """Give a handle a new horizontal offset from its keyframe.
 
-    Unless it has to be flat, its slope is preserved with two exceptions:
-
-    - Handles that are vertical or point the wrong way have no usable slope, so
-      they are made horizontal.
-    - Extending an almost vertical handle would send it far away from the curve,
-      so its height is limited in proportion to the surrounding values.
+    Unless it has to be flat, its slope is preserved. Handles that are vertical or point
+    the wrong way have no usable slope, so they are made horizontal.
     """
     key = points[index]
     handle = getattr(key, f"handle_{side}")
@@ -597,15 +578,7 @@ def _resize_handle(points, index, side, offset_x, flat):
         _follow_slope(key, side, 0.0)
         return
 
-    offset_y = delta_y / delta_x * offset_x
-    if abs(offset_y) > abs(delta_y):
-        limit = max(abs(delta_y), MAX_HEIGHT * _value_range(points, index))
-        if abs(offset_y) > limit:
-            offset_y = math.copysign(limit, offset_y)
-            _set_handle(key, side, offset_x, offset_y)
-            _follow_slope(key, side, offset_y / offset_x)
-            return
-    _set_handle(key, side, offset_x, offset_y)
+    _set_handle(key, side, offset_x, delta_y / delta_x * offset_x)
 
 
 def _is_vertical_handle(points, index, side):
@@ -617,6 +590,24 @@ def _is_vertical_handle(points, index, side):
     return is_vertical(
         math.atan2(abs((handle.y - key.co.y) / height), abs(handle.x - key.co.x) / gap)
     )
+
+
+def _align_handles(points, index, side):
+    """Make the handles of a keyframe aligned if they look so, after editing one side."""
+    key = points[index]
+    if not key.handle_left.y == key.co.y == key.handle_right.y:
+        opposite = "right" if side == "left" else "left"
+        edited, other = (getattr(key, f"handle_{name}") - key.co for name in (side, opposite))
+        if edited.x * other.x >= 0.0:
+            return
+        for name, offset, line in ((side, edited, other), (opposite, other, edited)):
+            distance = abs(offset.y - line.y / line.x * offset.x)
+            if distance > ALIGNED_HEIGHT * abs(segment_height(points, index, name)):
+                return
+        # Blender aligns handles by preserving their length, which would change their
+        # influence unless they are already on the same line.
+        _set_handle(key, opposite, other.x, edited.y / edited.x * other.x)
+    key.handle_left_type = key.handle_right_type = 'ALIGNED'
 
 
 def _set_handle(key, side, offset_x, offset_y):

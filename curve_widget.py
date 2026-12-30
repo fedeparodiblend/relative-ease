@@ -35,15 +35,19 @@ from . import (
     variations,
 )
 from .graph import (
+    KEYFRAMES,
     OPPOSITE,
     curve_points,
     distance_to_line,
     handle_position,
     is_on_keyframe,
+    is_visible,
+    limit_height,
     mirror_handle,
     project_on_handle,
     set_handle_position,
     snap_to_keyframes,
+    visible_position,
 )
 
 # Category of the panel that contains the widget.
@@ -178,9 +182,10 @@ class WidgetView:
         return math.dist(self.to_region(point), (x, y)) / self.scale
 
     def draw_line(self, points, width, color):
-        if len(points) < 2:
-            return
-        drawing.draw_line([self.to_region(point) for point in points], width, color)
+        """Draw the parts of a line that are inside the widget."""
+        points = [self.to_region(point) for point in points]
+        limits = (self.y_min + self.pixel, self.y_max - self.pixel)
+        drawing.draw_clipped_line(points, width, color, *limits)
 
     def draw_grid_line(self, start, end, colors):
         """Draw a sharp line, which has to be horizontal or vertical."""
@@ -198,12 +203,12 @@ class WidgetView:
         center = self.to_region(position)
         drawing.draw_circle(center, radius * self.scale, colors["curve"], colors["curve"], 0.0)
 
-    def draw_handle(self, side, state, colors):
+    def draw_handle(self, side, state, colors, position=None):
         """Draw a handle, hollow like in the Graph Editor and filled when pressed."""
         color = (*colors["handle"], 1.0)
         radius = HANDLE_RADIUS_HOVER if state.hovered == side else HANDLE_RADIUS
         fill = color if state.pressed == side else colors["background"]
-        center = self.to_region(getattr(self, side))
+        center = self.to_region(position or getattr(self, side))
         drawing.draw_circle(center, radius * self.scale, fill, color, 1.5 * self.scale)
 
     # Every view defines these.
@@ -215,6 +220,10 @@ class WidgetView:
     def position(self, side):
         """Return the position of a handle."""
         raise NotImplementedError
+
+    def grab_position(self, side):
+        """Return where a handle can be used, which has to be visible."""
+        return getattr(self, side)
 
     def target_at(self, x, y):
         """Return what is under the mouse, if anything can be used."""
@@ -239,23 +248,30 @@ class WidgetView:
 
 
 class GraphView(WidgetView):
-    """Easing curve between two keyframes."""
+    """Easing curve between two keyframes.
+
+    The handles that are too tall for the graph are hidden, and their lines are cut at its
+    edge. They can still be dragged from there, which brings them back.
+    """
 
     rows = GRAPH_ROWS
     values = 4
     percentages = (0, 2)
-    keyframes = {"right": (0.0, 0.0), "left": (1.0, 1.0)}
 
     def vertical_range(self):
-        heights = (self.right[1], self.left[1])
+        heights = (limit_height(self.right[1]), limit_height(self.left[1]))
         return min(0.0, *heights), max(1.0, *heights)
 
     def position(self, side):
         return handle_position(self.settings, side)
 
+    def grab_position(self, side):
+        return visible_position(side, getattr(self, side))
+
     def target_at(self, x, y):
-        side = min(("right", "left"), key=lambda side: self.distance_to(getattr(self, side), x, y))
-        if self.distance_to(getattr(self, side), x, y) <= HANDLE_REACH:
+        distances = {side: self.distance_to(self.grab_position(side), x, y) for side in KEYFRAMES}
+        side = min(distances, key=distances.get)
+        if distances[side] <= HANDLE_REACH:
             return side
         points = [self.to_region(point) for point in curve_points(self.right, self.left)]
         distance = min(
@@ -266,12 +282,12 @@ class GraphView(WidgetView):
     def move_handle(self, side, position, initial_view, event):
         if event.alt:
             initial_position = getattr(initial_view, side)
-            position = project_on_handle(position, self.keyframes[side], initial_position)
+            position = project_on_handle(position, side, initial_position)
         elif not event.shift:
             reach = SNAP_RELEASE if is_on_keyframe(getattr(self, side)) else SNAP_REACH
             # The current view would not do, because its scale depends on the result.
             position = snap_to_keyframes(position, reach * self.scale / initial_view.unit_y)
-        set_handle_position(self.settings, side, *position)
+        set_handle_position(self.settings, side, position[0], limit_height(position[1]))
 
     def mirror_handle(self, side):
         mirror_handle(self.settings, side)
@@ -289,26 +305,16 @@ class GraphView(WidgetView):
             self.draw_grid_line((0.0, value), (1.0, value), colors)
 
         for right, left in state.variations:
-            self.draw_variation(curve_points(right, left), colors)
-        for side, keyframe in self.keyframes.items():
+            color = (*colors["handle"], VARIATION_OPACITY)
+            self.draw_line(curve_points(right, left), VARIATION_WIDTH * self.scale, color)
+        for side, keyframe in KEYFRAMES.items():
             self.draw_handle_line(side, keyframe, state, colors)
         width = state.choose(CURVE_WIDTH, CURVE_WIDTH_HOVER, CURVE_WIDTH_PRESSED)
         self.draw_line(curve_points(self.right, self.left), width * self.scale, colors["curve"])
-        for side, keyframe in self.keyframes.items():
+        for side, keyframe in KEYFRAMES.items():
             self.draw_keyframe(keyframe, KEYFRAME_RADIUS, colors)
-            self.draw_handle(side, state, colors)
-
-    def draw_variation(self, points, colors):
-        """Draw the parts of another curve that are inside the graph."""
-        color = (*colors["handle"], VARIATION_OPACITY)
-        line = []
-        for point in points:
-            if self.contains(*self.to_region(point)):
-                line.append(point)
-            else:
-                self.draw_line(line, VARIATION_WIDTH * self.scale, color)
-                line = []
-        self.draw_line(line, VARIATION_WIDTH * self.scale, color)
+            if is_visible(getattr(self, side)) or side in (state.hovered, state.pressed):
+                self.draw_handle(side, state, colors, self.grab_position(side))
 
 
 class SimpleView(WidgetView):
@@ -848,7 +854,7 @@ class RELATIVE_EASE_OT_use_graph(operators.KeyframeOperator, Operator):
         }
         self.selection = easing.selected_keyframes(context)
         self.initial_keyframes = easing.store_keyframes(self.selection)
-        self.position = getattr(view, self.target)
+        self.position = view.grab_position(self.target)
         self.mouse = (event.mouse_x, event.mouse_y)
         self.moved = False
 
