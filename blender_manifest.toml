@@ -1,0 +1,22 @@
+schema_version = "1.0.0"
+
+id = "relative_ease"
+version = "2.0.0"
+name = "Relative Ease"
+tagline = "Ease keyframes by percentage and copy easing between curves"
+maintainer = "Fede Parodi"
+type = "add-on"
+website = "https://github.com/fedeparodiblend/relative-ease"
+tags = ["Animation"]
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+copyright = ["2023-2026 Fede Parodi"]
+
+[build]
+paths_exclude_pattern = [
+  "__pycache__/",
+  "/.*",
+  "/captures/",
+  "/tests/",
+  "/*.zip",
+]

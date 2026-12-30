@@ -1,0 +1,104 @@
+name: Interface
+
+on:
+  push:
+    branches: [main]
+    paths: ["*.py", "tests/run_ui_tests.py", ".github/workflows/ui-tests.yml"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux, Blender ${{ matrix.blender }}, ${{ matrix.backend }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { blender: "5.3.0", backend: vulkan }
+          - { blender: "5.3.0", backend: opengl }
+          - { blender: "4.2.3", backend: opengl }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blender and software renderers
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes xvfb libegl1 libgl1 libgl1-mesa-dri libice6 libsm6 libxfixes3 libxi6 libxkbcommon0 libxkbcommon-x11-0 libxrender1 libxxf86vm1 mesa-vulkan-drivers vulkan-tools
+          version="${{ matrix.blender }}"
+          mkdir "$RUNNER_TEMP/blender"
+          curl --fail --location "https://download.blender.org/release/Blender${version%.*}/blender-${version}-linux-x64.tar.xz" \
+            | tar --extract --xz --strip-components=1 --directory "$RUNNER_TEMP/blender"
+          echo "$RUNNER_TEMP/blender" >> "$GITHUB_PATH"
+          vulkaninfo --summary || true
+      - name: Draw the panel
+        env:
+          BACKEND: ${{ matrix.backend }}
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          timeout 600 xvfb-run --auto-servernum --server-args="-screen 0 1280x1100x24" \
+            blender --factory-startup --gpu-backend "$BACKEND" --window-geometry 0 0 1200 1000 \
+            --python tests/run_ui_tests.py -- --backend "${BACKEND^^}" --output captures
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-${{ matrix.blender }}-${{ matrix.backend }}
+          path: captures
+
+  windows:
+    name: Windows, Blender ${{ matrix.blender }}, ${{ matrix.backend }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { blender: "5.3.0", backend: vulkan }
+          - { blender: "5.3.0", backend: opengl }
+    env:
+      MESA_VERSION: "26.3.3"
+      MESA_SHA256: 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blender and software renderers
+        run: |
+          version="${{ matrix.blender }}"
+          cd "$RUNNER_TEMP"
+          curl --fail --location --output blender.zip "https://download.blender.org/release/Blender${version%.*}/blender-${version}-windows-x64.zip"
+          7z x blender.zip -y > /dev/null
+          mv "blender-${version}-windows-x64" blender
+          # The runners have no GPU. Mesa has drivers that work without it.
+          curl --fail --location --output mesa.7z "https://github.com/pal1000/mesa-dist-win/releases/download/${MESA_VERSION}/mesa3d-${MESA_VERSION}-release-msvc.7z"
+          echo "${MESA_SHA256}  mesa.7z" | sha256sum --check
+          7z x mesa.7z -y -omesa > /dev/null
+          ls mesa/x64
+          cp mesa/x64/*.dll blender/
+          ls blender/*.dll /c/Windows/System32/vulkan-1.dll || true
+      - name: Register the Vulkan driver
+        shell: pwsh
+        run: |
+          $manifest = Get-ChildItem "$env:RUNNER_TEMP/mesa/x64" -Filter "lvp_icd*.json" | Select-Object -First 1
+          New-Item -Path "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Force | Out-Null
+          New-ItemProperty -Path "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Name $manifest.FullName -Value 0 -PropertyType DWord -Force
+      - name: Make room for the window
+        shell: pwsh
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Draw the panel
+        env:
+          BACKEND: ${{ matrix.backend }}
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          timeout 600 "$RUNNER_TEMP/blender/blender.exe" --factory-startup --gpu-backend "$BACKEND" \
+            --window-geometry 0 0 1200 1000 \
+            --python tests/run_ui_tests.py -- --backend "${BACKEND^^}" --output captures
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-${{ matrix.blender }}-${{ matrix.backend }}
+          path: captures

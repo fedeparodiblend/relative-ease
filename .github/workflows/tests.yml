@@ -1,0 +1,33 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Blender ${{ matrix.blender }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        blender: ["4.2.3", "4.5.4", "5.3.0"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libegl1 libgl1 libice6 libsm6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1
+          version="${{ matrix.blender }}"
+          mkdir "$RUNNER_TEMP/blender"
+          curl --fail --location "https://download.blender.org/release/Blender${version%.*}/blender-${version}-linux-x64.tar.xz" \
+            | tar --extract --xz --strip-components=1 --directory "$RUNNER_TEMP/blender"
+          echo "$RUNNER_TEMP/blender" >> "$GITHUB_PATH"
+      - name: Run tests
+        run: blender --background --factory-startup --python-exit-code 1 --python tests/run_tests.py
+      - name: Build extension
+        run: blender --command extension build
