@@ -6,6 +6,11 @@ keyframes to others, whatever their timing.
 An influence of 80% feels the same on a 10-frame move as on a 100-frame one, which makes
 it easy to keep a consistent style across an animation.
 
+<p>
+  <img src="docs/images/bezier-graph.png" width="49%" alt="Panel with the Bezier Graph">
+  <img src="docs/images/handles.png" width="49%" alt="Panel with the handles and the presets">
+</p>
+
 ## Features
 
 - **Interactive handles** to change the influence of the selected keyframes by dragging.
